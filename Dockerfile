@@ -10,6 +10,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# The workspace is mounted with a different owner; let git operate on it.
+RUN git config --system --add safe.directory '*'
+
 WORKDIR /app
 
 COPY pyproject.toml /app/

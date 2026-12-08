@@ -1,76 +1,30 @@
-# ⚡ AutoFix-CI: Autonomous CI Failure Triage & Self-Healing Action
+# AutoFix-CI-AST
 
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Python Version](https://img.shields.io/badge/Python-3.10%2B-brightgreen.svg)](https://python.org)
-[![GitHub Action](https://img.shields.io/badge/GitHub%20Marketplace-AutoFix--CI-blue?logo=githubactions)](https://github.com/marketplace/actions/autofix-ci)
-[![Tests](https://img.shields.io/badge/Tests-17%20Passed-success)](tests/)
+[![tests](https://github.com/chsushen/autofix-ci-action/actions/workflows/tests.yml/badge.svg)](https://github.com/chsushen/autofix-ci-action/actions/workflows/tests.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-**AutoFix-CI** is a production-ready, publishable GitHub Action and developer CLI engine that autonomously diagnoses CI test failures, statically scopes offending code using Python's Abstract Syntax Tree (AST), synthesizes minimal verified patches via Google GenAI (Gemini 2.5), verifies candidate fixes inside an isolated sandbox, and opens an automated Pull Request with root-cause analysis and telemetry.
+An **experimental GitHub Action and CLI** that tries to fix failing Python tests with an LLM:
 
----
+1. Runs your test command (or reads a failure log) and parses the pytest traceback.
+2. Uses Python's `ast` to find the function or class around the failing line.
+3. Sends that code and the error to **Google Gemini**, after redacting common secret patterns
+   (GitHub tokens, Google API keys, JWTs, `Bearer` headers, password assignments).
+4. Applies the suggested diff, re-runs the tests, and rolls the file back if they still fail
+   (up to `max_retries` attempts).
+5. If the tests pass, opens a pull request with the diff (unless `dry_run` is set).
 
-## 🏗️ System Architecture
+> **Status: experimental.** Always review the pull request. A passing test suite does not
+> prove the fix is correct, especially if your tests are thin. Your code is sent to Google's
+> Gemini API. Patches are tested **in the runner's working tree**, not in an isolated sandbox,
+> so LLM-generated code is executed there. Without an API key, only a simple zero-division
+> guard fallback is available. Not affiliated with autofix.ci.
 
-```
-                                  +-----------------------+
-                                  | CI Step Test Failure  |
-                                  +-----------+-----------+
-                                              |
-                                              v
-                              +-------------------------------+
-                              | Log Parser (Regex & Traces)   |
-                              +---------------+---------------+
-                                              |
-                        Failing file path & line number
-                                              v
-                              +-------------------------------+
-                              | AST Static Scope Mapper       |
-                              | - Enclosing Func/Class Nodes  |
-                              | - Context Window & Imports    |
-                              +---------------+---------------+
-                                              |
-                                              v
-                              +-------------------------------+
-                              | Zero-Egress Secret Scrubber   |
-                              | (Redacts Tokens & API Keys)   |
-                              +---------------+---------------+
-                                              |
-                                              v
-                              +-------------------------------+
-                              | Google GenAI (Gemini 2.5)     |
-                              | Structured JSON Diff Patch    |
-                              +---------------+---------------+
-                                              |
-                                              v
-                              +-------------------------------+
-                              | Sandbox Runner (Subprocess)   |
-                              | - Apply Patch                 |
-                              | - Verify via `pytest`         |
-                              | - Rollback on Error           |
-                              +---------------+---------------+
-                                     /                 \
-                           [Passes] /                   \ [Fails: Retry up to Max]
-                                   v                     v
-                        +--------------------+    +--------------------+
-                        | PyGithub PR Client |    | Multi-Turn Healing |
-                        | Branch & Open PR   |    | Re-Prompt LLM      |
-                        +--------------------+    +--------------------+
-```
-
----
-
-## 🚀 Quickstart: GitHub Actions Workflow
-
-Add this workflow to your repository at `.github/workflows/autofix.yml`:
+## Use as a GitHub Action
 
 ```yaml
-name: "Continuous Integration & AutoFix"
+name: CI with AutoFix
 
-on:
-  push:
-    branches: [main, master]
-  pull_request:
-    branches: [main, master]
+on: [push, pull_request]
 
 permissions:
   contents: write
@@ -80,108 +34,69 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
-
-      - name: Install Dependencies
-        run: |
-          pip install --upgrade pip
-          pip install -r requirements.txt || pip install pytest
-
-      - name: Run Test Suite
+      - run: pip install -r requirements.txt pytest
+      - name: Run tests
         id: test_run
         run: pytest
         continue-on-error: true
-
-      - name: AutoFix-CI Autonomous Self-Healing
+      - name: Try an automatic fix
         if: steps.test_run.outcome == 'failure'
-        uses: chsushen/autofix-ci@v1
+        uses: chsushen/autofix-ci-action@main
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          # The action runs in its own container, so install your dependencies there too:
+          install_command: "pip install -r requirements.txt"
           test_command: "pytest"
-          max_retries: "2"
 ```
 
----
-
-## ⚙️ Inputs & Outputs
-
-### Action Inputs (`action.yml`)
+### Inputs
 
 | Input | Required | Default | Description |
 | :--- | :---: | :---: | :--- |
-| `github_token` | **Yes** | N/A | GitHub Personal Access Token or `${{ secrets.GITHUB_TOKEN }}` with `contents: write` and `pull-requests: write`. |
-| `gemini_api_key` | **Yes** | N/A | Google Gemini API key used for code patch synthesis. |
-| `test_command` | No | `pytest` | Test execution command used in sandbox verification. |
-| `max_retries` | No | `2` | Number of feedback iterations to attempt if a candidate patch fails. |
-| `log_path` | No | `""` | Path to existing CI failure log file. If omitted, `test_command` is run directly. |
-| `repo_dir` | No | `.` | Target repository directory relative to workspace root. |
-| `dry_run` | No | `false` | When `true`, verifies patches locally without opening remote branches or PRs. |
+| `github_token` | Yes | | Token with `contents: write` and `pull-requests: write` |
+| `gemini_api_key` | Yes | | Google Gemini API key |
+| `install_command` | No | `""` | Installs your project's dependencies inside the action container |
+| `test_command` | No | `pytest` | Command used to detect failures and check patches |
+| `max_retries` | No | `2` | Patch attempts before giving up |
+| `log_path` | No | `""` | Existing failure log; if empty, `test_command` is run |
+| `repo_dir` | No | `.` | Repository directory relative to the workspace |
+| `dry_run` | No | `false` | Check patches but do not push a branch or open a PR |
 
-### Action Outputs
+### Outputs
 
 | Output | Description |
 | :--- | :--- |
-| `patch_status` | Final resolution state: `PASSED`, `FAILED`, or `NO_ERROR_FOUND`. |
-| `pr_url` | Full URL of the newly created Pull Request. |
-| `diff` | Synthesized Git unified diff applied to repository. |
+| `patch_status` | `PASSED`, `FAILED` or `NO_ERROR_FOUND` |
+| `pr_url` | URL of the opened pull request |
+| `diff` | The applied unified diff |
 
----
-
-## 💻 Local CLI Execution
-
-AutoFix-CI can be run locally or integrated into custom pre-commit hooks:
+## Run locally
 
 ```bash
-# 1. Install via pip
 pip install -e .
-
-# 2. Run AutoFix-CI in dry-run mode
-autofix-ci \
-  --repo-dir . \
-  --test-command "pytest tests/" \
-  --gemini-api-key "$GEMINI_API_KEY" \
-  --dry-run
+autofix-ci --repo-dir . --test-command "pytest tests/" --gemini-api-key "$GEMINI_API_KEY" --dry-run
 ```
 
----
-
-## 🔒 Security & Zero-Egress Policy
-
-AutoFix-CI features an automated **Zero-Egress Secret Scrubber** that strips sensitive data prior to prompt dispatch:
-- **GitHub PATs** (`ghp_*`, `github_pat_*`)
-- **Google API Keys** (`AIzaSy*`)
-- **JWT Bearer Tokens** (`eyJ*`)
-- **Authorization Headers** (`Bearer *`)
-- **Passwords & Secrets** in test assertions and environment dumps
-
-All detected credentials are replaced with `[REDACTED_SECRET]` before network transmission.
-
----
-
-## 🧪 Automated Verification Suite
-
-Run the unit test suite covering log parsing, AST scope extraction, secret redaction, and sandbox rollback:
+## Tests
 
 ```bash
-PYTHONPATH=. pytest tests/ -v
+pip install pytest && pytest
 ```
 
-### Passing Test Suites:
-- `test_ast_mapper.py`: Top-level functions, class methods, async workers, module scopes, and syntax fallbacks.
-- `test_log_parser.py`: Pytest logs, assertion errors, and multi-frame call stacks.
-- `test_patcher.py`: Secret scrubber validation, diff formatting, and heuristic fallbacks.
-- `test_sandbox.py`: Atomic diff patching, automatic snapshot rollback, and execution timeouts.
+The tests cover log parsing, AST scope extraction, secret redaction, patch apply/rollback and
+the action's input handling. They do not call the Gemini API.
 
----
+## Known limitations
 
-## 📄 License
+- Python / pytest only; single-file patches.
+- The default model is `gemini-2.5-flash`; Google may retire it, so check the model name.
+- There is no evaluation yet of how often the generated fixes are correct.
 
-Apache License 2.0. Authored by Chunduri Sushen.
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). Author: Sushen Chunduri.

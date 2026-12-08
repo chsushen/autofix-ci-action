@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Optional
@@ -56,6 +57,12 @@ def parse_args():
         help="Target repository working directory.",
     )
     parser.add_argument(
+        "--install-command",
+        type=str,
+        default=os.environ.get("INPUT_INSTALL_COMMAND", ""),
+        help="Shell command that installs project dependencies before tests run.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         default=os.environ.get("INPUT_DRY_RUN", "false").lower() in ("true", "1", "yes"),
@@ -70,7 +77,12 @@ def set_github_output(name: str, value: str):
     output_path = os.environ.get("GITHUB_OUTPUT")
     if output_path and os.path.exists(output_path):
         with open(output_path, "a", encoding="utf-8") as f:
-            f.write(f"{name}={value}\n")
+            if "\n" in value:
+                # Multi-line values (e.g. a diff) need GitHub's delimiter syntax.
+                delimiter = "AUTOFIX_EOF"
+                f.write(f"{name}<<{delimiter}\n{value}\n{delimiter}\n")
+            else:
+                f.write(f"{name}={value}\n")
 
 
 def run_autofix(args) -> int:
@@ -85,6 +97,16 @@ def run_autofix(args) -> int:
     print("=" * 70)
 
     sandbox = SandboxRunner(repo_dir=str(repo_dir))
+
+    # The action runs in its own container, which does not have the target project's
+    # dependencies. Install them first if a command was given.
+    if args.install_command:
+        print(f"📦 Installing dependencies: {args.install_command}")
+        install = subprocess.run(args.install_command, shell=True, cwd=str(repo_dir))
+        if install.returncode != 0:
+            print("❌ Dependency installation failed; stopping.")
+            set_github_output("patch_status", "FAILED")
+            return 1
 
     # 1. Obtain raw test failure log
     raw_log = ""

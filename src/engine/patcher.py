@@ -85,7 +85,7 @@ class Patcher:
         scope: AstScope,
         retry_context: Optional[str] = None,
     ) -> PatchCandidate:
-        """Generates a structured PatchCandidate using Gemini API with zero-egress scrubbing."""
+        """Generates a PatchCandidate with Gemini. Known secret patterns are redacted from the prompt first."""
         prompt = self._build_prompt(failure, scope, retry_context)
         sanitized_prompt = SecretScrubber.scrub(prompt)
 
@@ -226,12 +226,8 @@ class Patcher:
                     indent = original_line[:len(original_line) - len(original_line.lstrip())]
                     patched_line = f"{original_line} if {denom} != 0 else 0"
 
-            # Heuristic 2: Off by one / wrong operator
-            elif "AssertionError" in failure.exception_type:
-                if " - " in original_line:
-                    patched_line = original_line.replace(" - ", " + ")
-                elif " + " in original_line:
-                    patched_line = original_line.replace(" + ", " - ")
+            # (Removed: an "AssertionError -> swap + and -" heuristic. Flipping operators
+            # until a test passes can make tests green without fixing the real bug.)
 
             diff = (
                 f"--- a/{scope.file_path}\n"

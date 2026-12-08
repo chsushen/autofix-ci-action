@@ -1,4 +1,8 @@
-"""Isolated test runner and sandbox verification engine for validating candidate patches."""
+"""Test runner with file snapshots and rollback, used to check candidate patches.
+
+NOTE: tests run directly in the repository working tree (in the CI runner or action
+container), not in an isolated sandbox. LLM-generated patches are executed there.
+"""
 
 import os
 import shutil
@@ -21,7 +25,7 @@ class SandboxResult:
 
 
 class SandboxRunner:
-    """Executes candidate patches and tests in a sandboxed, rollback-capable environment."""
+    """Applies candidate patches in place, runs the tests, and rolls back on failure."""
 
     def __init__(self, repo_dir: Optional[str] = None, default_timeout: int = 30):
         self.repo_dir = Path(repo_dir).resolve() if repo_dir else Path.cwd().resolve()
